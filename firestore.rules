@@ -1,0 +1,12 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /shares/{id} {
+      allow get: if true;
+      allow create: if request.resource.data.keys().hasOnly(['language', 'code', 'stdin'])
+        && request.resource.data.language in ['c', 'cpp', 'python', 'javascript', 'bash']
+        && request.resource.data.code is string && request.resource.data.code.size() <= 50000
+        && request.resource.data.stdin is string && request.resource.data.stdin.size() <= 10000;
+    }
+  }
+}
