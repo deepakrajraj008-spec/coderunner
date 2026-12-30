@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Code Runner — online compiler</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{--bg:#1b1e2b;--panel:#242839;--line:#3a4058;--text:#e8e9f2;--dim:#a3a8c0;--accent:#ffc857;--ink:#1b1e2b;--ok:#6fd6a5;--bad:#ff8a94;--mono:'JetBrains Mono',ui-monospace,monospace;color-scheme:dark}
+.light{--bg:#f4f5fa;--panel:#fff;--line:#d5d8e6;--text:#1c2033;--dim:#575d78;--accent:#8a5a00;--ink:#fff;--ok:#12734a;--bad:#b3202e;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px 'Bricolage Grotesque',system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+header,.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px}
+h1{font-size:20px;margin:0 auto 0 0}
+button,select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 11px;font:inherit;cursor:pointer}
+button:hover,select:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:disabled{opacity:.6;cursor:wait}
+#run{background:var(--accent);border-color:var(--accent);color:var(--ink);font-weight:700;min-width:110px}
+#status{height:3px;background:var(--line);overflow:hidden}
+#status.busy::after{content:"";display:block;width:30%;height:100%;background:var(--accent);animation:slide 1s linear infinite}
+#status.ok{background:var(--ok)}#status.bad{background:var(--bad)}
+@keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+main{flex:1;display:grid;grid-template-columns:var(--split,66%) 7px 1fr;min-height:0}
+#editor,aside{min-width:0;min-height:0}
+#grip{background:var(--line);cursor:col-resize;touch-action:none}
+#grip:hover,#grip:focus-visible{background:var(--accent)}
+aside{display:flex;flex-direction:column;overflow:auto}
+textarea,pre{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;margin:0 12px;padding:10px;font:13px/1.6 var(--mono)}
+pre{flex:1;min-height:120px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+pre.bad{border-color:var(--bad)}
+pre a{color:var(--bad);cursor:pointer;text-decoration:underline}
+#meta{color:var(--dim);margin-right:auto}
+ol{list-style:none;margin:0;padding:0 12px 8px;display:flex;flex-wrap:wrap;gap:6px}
+small{color:var(--dim);padding:0 12px 8px}
+.errline{background:#ff8a9433}
+@media(max-width:720px){body{height:auto}main{grid-template-columns:minmax(0,1fr);grid-template-rows:55vh auto}#grip{display:none}pre{min-height:220px}}
+@media(prefers-reduced-motion:reduce){#status.busy::after{animation:none;width:100%}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Code Runner</h1>
+  <select id="lang" aria-label="Language"><option value="python">Python</option><option value="javascript">JavaScript</option><option value="c">C</option><option value="cpp">C++</option><option value="bash">Bash (Linux shell)</option></select>
+  <select id="example" aria-label="Load an example"><option value="">Examples</option><option value="hello">Hello</option><option value="sum">Add numbers from input</option><option value="error">Find the bug</option></select>
+  <button id="smaller" aria-label="Smaller text">A−</button><button id="bigger" aria-label="Bigger text">A+</button>
+  <button id="download">Download</button><button id="reset">Reset</button><button id="theme">Theme</button><button id="share">Share</button>
+  <button id="run" disabled title="Ctrl+Enter">▶ Run</button>
+</header>
+<div id="status"></div>
+<main>
+  <div id="editor"></div>
+  <div id="grip" role="separator" aria-label="Resize panels" aria-orientation="vertical" tabindex="0"></div>
+  <aside>
+    <div class="bar"><label for="stdin">Program input</label></div>
+    <textarea id="stdin" rows="4" placeholder="Anything your program reads goes here"></textarea>
+    <div class="bar"><span id="meta" role="status">Output</span><button id="copy">Copy</button><button id="clear">Clear</button></div>
+    <pre id="out">Loading editor…</pre>
+    <div class="bar">Recent runs</div><ol id="history"><li><small>Run your code to see it here.</small></li></ol>
+    <small>Code runs on wandbox.org. Don't paste passwords or keys.</small>
+  </aside>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const monacoLang = (l) => (l === 'bash' ? 'shell' : l);
+const samples = {
+  bash: 'echo "Hello, world!"\nuname -s\n',
+  python: 'name = input() or "world"\nprint(f"Hello, {name}!")\n',
+  javascript: 'console.log("Hello, world!");\n',
+  c: '#include <stdio.h>\n\nint main(void) {\n    puts("Hello, world!");\n    return 0;\n}\n',
+  cpp: '#include <iostream>\n\nint main() {\n    std::cout << "Hello, world!\\n";\n}\n'
+};
+const store = {
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }
+};
+let jump = () => {};
+// compiler and traceback line numbers become clickable
+const show = (text, bad) => {
+  const out = $('out'); out.textContent = ''; out.className = bad ? 'bad' : '';
+  text.split(/((?:prog\.\w+:|, line |: line )\d+)/).forEach((part, i) => {
+    if (i % 2 === 0) return out.append(part);
+    const a = document.createElement('a'); a.textContent = part; a.tabIndex = 0;
+    a.onclick = a.onkeydown = (e) => { if (!e.key || e.key === 'Enter') jump(+part.match(/\d+$/)[0]); };
+    out.append(a);
+  });
+};
+const state = (s, text) => { $('status').className = s; $('meta').textContent = text; };
+const extras = {
+  sum: {
+    bash: ['read -r -a nums\ntotal=0\nfor n in "${nums[@]}"; do total=$((total + n)); done\necho "$total"\n', '2 3 4'],
+    python: ['print(sum(map(int, input().split())))\n', '2 3 4'],
+    javascript: ['const text = require("fs").readFileSync(0, "utf8");\nconsole.log(text.trim().split(/\\s+/).map(Number).reduce((a, b) => a + b, 0));\n', '2 3 4'],
+    c: ['#include <stdio.h>\n\nint main(void) {\n    int n, total = 0;\n    while (scanf("%d", &n) == 1) total += n;\n    printf("%d\\n", total);\n}\n', '2 3 4'],
+    cpp: ['#include <iostream>\n\nint main() {\n    int n, total = 0;\n    while (std::cin >> n) total += n;\n    std::cout << total << "\\n";\n}\n', '2 3 4']
+  },
+  error: {
+    bash: ['total=10\nif [ "$total" -gt 5 ]; then\n    echo big\n', ''],
+    python: ['total = 10\nprint(totl)\n', ''], javascript: ['const total = 10;\nconsole.log(totl);\n', ''],
+    c: ['#include <stdio.h>\n\nint main(void) {\n    int total = 10\n    printf("%d\\n", total);\n}\n', ''],
+    cpp: ['#include <iostream>\n\nint main() {\n    int total = 10\n    std::cout << total;\n}\n', '']
+  }
+};
+async function api(url, body) {
+  const r = await fetch(url, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Request failed (' + r.status + ')');
+  return d;
+}
+require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs' } });
+require(['vs/editor/editor.main'], async () => {
+  let lang = store.get('lang'); if (!samples[lang]) lang = 'python';
+  let shared, message = 'Ready.';
+  const id = new URLSearchParams(location.search).get('s');
+  if (id) {
+    try { shared = await api('/api/share?id=' + encodeURIComponent(id)); lang = shared.language; $('stdin').value = shared.stdin; }
+    catch (e) { message = e.message; }
+  }
+  $('lang').value = lang;
+  const saved = (l) => store.get('code:' + l) ?? samples[l];
+  const ed = monaco.editor.create($('editor'), { value: shared ? shared.code : saved(lang), language: monacoLang(lang), theme: 'vs-dark', automaticLayout: true, minimap: { enabled: false } });
+  // a shared snippet only overwrites your saved draft once you edit it
+  ed.onDidChangeModelContent(() => store.set('code:' + lang, ed.getValue()));
+  const payload = () => ({ language: lang, code: ed.getValue(), stdin: $('stdin').value });
+  $('lang').onchange = () => {
+    lang = $('lang').value; store.set('lang', lang);
+    const next = saved(lang);
+    monaco.editor.setModelLanguage(ed.getModel(), monacoLang(lang));
+    ed.setValue(next);
+  };
+  let marks = ed.createDecorationsCollection();
+  jump = (line) => { ed.revealLineInCenter(line); ed.setPosition({ lineNumber: line, column: 1 }); marks.set([{ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'errline' } }]); ed.focus(); };
+  ed.onDidChangeModelContent(() => marks.clear());
+  const past = [];
+  const history = () => $('history').replaceChildren(...past.map((p) => {
+    const li = document.createElement('li'), btn = document.createElement('button');
+    btn.textContent = (p.ok ? '✓ ' : '✗ ') + p.name + ' ' + p.time;
+    btn.title = 'Restore this code and input';
+    btn.onclick = () => { $('lang').value = p.language; $('lang').onchange(); ed.executeEdits('history', [{ range: ed.getModel().getFullModelRange(), text: p.code }]); $('stdin').value = p.stdin; };
+    li.append(btn); return li;
+  }));
+  const run = async () => {
+    if ($('run').disabled) return;
+    $('run').disabled = true; marks.clear(); show(''); state('busy', 'Running…');
+    const sent = payload(), name = $('lang').selectedOptions[0].text, start = performance.now();
+    try {
+      const d = await api('/api/run', sent), secs = ((performance.now() - start) / 1000).toFixed(1);
+      show(d.output || '(no output)', !d.ok);
+      state(d.ok ? 'ok' : 'bad', (d.ok ? 'Finished' : 'Failed') + ' in ' + secs + ' s');
+      past.unshift({ ...sent, ok: d.ok, name, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+      past.length = Math.min(past.length, 5); history();
+    } catch (e) { show(e.message, true); state('bad', 'Could not run'); }
+    $('run').disabled = false;
+  };
+  $('run').onclick = run;
+  // executeEdits keeps Ctrl+Z working after examples, reset and history
+  const replace = (text) => ed.executeEdits('ui', [{ range: ed.getModel().getFullModelRange(), text }]);
+  $('example').onchange = () => {
+    const pick = $('example').value; $('example').value = '';
+    const [code, input] = pick === 'hello' ? [samples[lang], ''] : extras[pick][lang];
+    replace(code); $('stdin').value = input; state('', 'Example loaded. Ctrl+Z brings your code back.');
+  };
+  $('reset').onclick = () => { replace(samples[lang]); state('', 'Reset. Ctrl+Z undoes it.'); };
+  let size = +store.get('size') || 14;
+  const zoom = (d) => { size = Math.min(24, Math.max(11, size + d)); ed.updateOptions({ fontSize: size }); store.set('size', size); };
+  zoom(0); $('smaller').onclick = () => zoom(-1); $('bigger').onclick = () => zoom(1);
+  $('download').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([ed.getValue()]));
+    a.download = 'main.' + { python: 'py', javascript: 'js', c: 'c', cpp: 'cpp', bash: 'sh' }[lang];
+    a.click(); URL.revokeObjectURL(a.href);
+  };
+  $('copy').onclick = () => navigator.clipboard?.writeText($('out').textContent).then(() => state('', 'Output copied'), () => state('', 'Could not copy'));
+  $('clear').onclick = () => { show(''); state('', 'Output'); };
+  let split = 66;
+  const resize = (p) => { split = Math.min(80, Math.max(35, p)); document.querySelector('main').style.setProperty('--split', split + '%'); };
+  $('grip').onpointerdown = (e) => $('grip').setPointerCapture(e.pointerId);
+  $('grip').onpointermove = (e) => { if ($('grip').hasPointerCapture(e.pointerId)) resize(e.clientX / innerWidth * 100); };
+  $('grip').onkeydown = (e) => { if (e.key === 'ArrowLeft') resize(split - 3); if (e.key === 'ArrowRight') resize(split + 3); };
+  addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); run(); } }, true);
+  $('share').onclick = async () => {
+    try {
+      const { id } = await api('/api/share', payload());
+      const link = location.origin + '/?s=' + id;
+      show('Share link (valid 30 days):\n' + link);
+      navigator.clipboard?.writeText(link).catch(() => {});
+    } catch (e) { show(e.message, true); }
+  };
+  $('theme').onclick = () => monaco.editor.setTheme(document.body.classList.toggle('light') ? 'vs' : 'vs-dark');
+  $('run').disabled = false; show(message);
+});
+</script>
+</body>
+</html>
